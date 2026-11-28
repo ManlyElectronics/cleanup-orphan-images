@@ -1,8 +1,9 @@
 <?php // phpcs:ignore WordPress.Files.FileName.InvalidClassFileName
 /**
  * Plugin Name: Cleanup Orphan Images
- * Description: Finds and deletes orphan image files from the uploads directory that are not registered in WordPress.
- * Version: 1.8.4
+ * Description: Finds orphan files in the uploads directory and allows reviewed deletion while protecting .htaccess and index.php.
+ * Version: 1.9.0
+ * Requires PHP: 7.4
  * Author: Manly Electronics
  * Author URI: https://manlyelectronics.com.au
  * License: GPLv3 or later
@@ -15,7 +16,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit; // Exit if accessed directly.
 }
 
-define( 'CLEANUP_ORPHAN_IMAGES_VERSION', '1.8.4' );
+define( 'CLEANUP_ORPHAN_IMAGES_VERSION', '1.9.0' );
 
 // Add Settings link on Plugins page.
 add_filter(
@@ -79,12 +80,13 @@ class Cleanup_Images_Plugin {
 		// Inline script for orphan files select all.
 		$orphan_script = "
 			jQuery(document).ready(function($) {
-				var \$checkboxes = $('input[name=\"orphan_files_to_delete[]\"]');
+				var \$checkboxes = $('input[name=\"orphan_files_to_delete[]\"]:not(:disabled)');
 				var \$selectAll = $('#cb-select-all-orphans');
+				var \$documentWarning = $('#cleanup-images-document-warning');
 
 				if (\$checkboxes.length === 0) return;
 
-				// Select all functionality
+				// Select all functionality.
 				\$selectAll.on('click', function() {
 					\$checkboxes.prop('checked', $(this).prop('checked'));
 					updateSelectAllState();
@@ -97,6 +99,7 @@ class Cleanup_Images_Plugin {
 				function updateSelectAllState() {
 					var totalCheckboxes = \$checkboxes.length;
 					var checkedCheckboxes = \$checkboxes.filter(':checked').length;
+					\$documentWarning.prop('hidden', \$checkboxes.filter('.cleanup-images-document-file:checked').length === 0);
 
 					if (checkedCheckboxes === 0) {
 						\$selectAll.prop('indeterminate', false);
@@ -108,6 +111,7 @@ class Cleanup_Images_Plugin {
 						\$selectAll.prop('indeterminate', true);
 					}
 				}
+				updateSelectAllState();
 			});
 		";
 		wp_add_inline_script( 'cleanup-images-admin', $orphan_script );
@@ -172,18 +176,12 @@ class Cleanup_Images_Plugin {
 		<div class="orphan-scanner-wrap" style="margin-top: 1em;">
 			
 			<div class="notice notice-info inline" style="margin: 15px 0;">
-				<p><strong>What are Orphan Images?</strong></p>
-				<p>Those are physical image files that are invisible in the Media Library because they are not registered in the WordPress database, typically left by failed uploads, plugins, FTP transfers, or database restores.</p>
+				<p><strong>What are Orphan Files?</strong></p>
+				<p>Those are physical files that are invisible in the Media Library because they are not registered in the WordPress database, typically left by failed uploads, plugins, FTP transfers, or database restores.</p>
 				<p><strong style="color: #d63638;">Warning:</strong> Some files may still be used by themes or plugins that reference them directly by URL. Always review before deleting and consider backing up your uploads folder first.</p>
 			</div>
-			<p><strong>Supported formats:</strong></p>
-			<ul style="margin-top: 5px; margin-left: 20px;">
-				<li><strong>Images:</strong> JPG, JPEG, PNG, GIF, WebP, BMP, TIFF, SVG, ICO</li>
-				<li><strong>Documents:</strong> PDF, DOC, DOCX, XLS, XLSX, PPT, PPTX, ODT, ODS, ODP, TXT, RTF, CSV</li>
-				<li><strong>Audio:</strong> MP3, WAV, OGG, FLAC, AAC, M4A, WMA</li>
-				<li><strong>Video:</strong> MP4, MOV, AVI, WMV, MKV, WebM, FLV, M4V, MPEG, MPG</li>
-				<li><strong>Archives:</strong> ZIP, RAR, 7Z, TAR, GZ</li>
-			</ul>
+			<p><strong>Supported formats:</strong> All files, including hidden files and files without an extension.</p>
+			<p><code>.htaccess</code> and <code>index.php</code> are shown but cannot be selected or deleted. XML and HTML files are grouped separately because deleting them may disable some plugins.</p>
 			<p><strong>Scanning time</strong> depends on the number of files in your uploads directory and the size of your Media Library. Large sites may take several minutes.</p>
 			<?php $scan_upload_dir = wp_get_upload_dir(); ?>
 			<p><strong>Scanned folder:</strong> <code><?php echo esc_html( trailingslashit( $scan_upload_dir['basedir'] ) ); ?></code> (including all subfolders)</p>
@@ -203,12 +201,34 @@ class Cleanup_Images_Plugin {
 					<?php
 					$batch_limit   = 1000;
 					$total_orphans = count( $scan_results['orphan_files'] );
-					$batch_files   = array_slice( $scan_results['orphan_files'], 0, $batch_limit );
+					$file_groups   = array(
+						'other'     => array(),
+						'documents' => array(),
+						'protected' => array(),
+					);
+					foreach ( $scan_results['orphan_files'] as $file_path ) {
+						$file_groups[ $this->get_file_group( $file_path ) ][] = $file_path;
+					}
+					// Put selectable files first so protected files cannot block later batches.
+					$batch_files  = array_slice( array_merge( $file_groups['other'], $file_groups['documents'], $file_groups['protected'] ), 0, $batch_limit );
+					$batch_groups = array(
+						'other'     => array(),
+						'documents' => array(),
+						'protected' => array(),
+					);
+					foreach ( $batch_files as $file_path ) {
+						$batch_groups[ $this->get_file_group( $file_path ) ][] = $file_path;
+					}
+					$group_labels = array(
+						'other'     => 'Other orphan files',
+						'documents' => 'XML and HTML files',
+						'protected' => 'Protected files (cannot be deleted)',
+					);
 					?>
 					<p>Found <?php echo absint( $total_orphans ); ?> orphan files:</p>
 
 					<?php if ( $total_orphans > $batch_limit ) : ?>
-						<div class="notice notice-warning inline"><p>Showing the first <?php echo absint( $batch_limit ); ?> of <?php echo absint( $total_orphans ); ?> orphan files. Delete this batch and scan again to process the next one.</p></div>
+						<div class="notice notice-warning inline"><p>Showing <?php echo absint( $batch_limit ); ?> of <?php echo absint( $total_orphans ); ?> orphan files, with selectable files first. Review this batch and scan again after deleting selected files to process the next one. Protected files cannot be deleted.</p></div>
 					<?php endif; ?>
 
 					<?php
@@ -225,26 +245,43 @@ class Cleanup_Images_Plugin {
 					<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
 						<input type="hidden" name="action" value="cleanup_images_delete_orphans">
 						<?php wp_nonce_field( 'cleanup_images_delete_orphans_action', '_wpnonce_delete_orphans' ); ?>
+						<div id="cleanup-images-document-warning" class="notice notice-warning inline" role="alert" hidden>
+							<p><strong>Warning:</strong> Deleting the selected XML or HTML files may disable some plugins. Only delete them if you have confirmed they are not needed.</p>
+						</div>
 						<table class="wp-list-table widefat fixed striped">
 							<thead>
 								<tr>
 									<th class="check-column"><input type="checkbox" id="cb-select-all-orphans"></th>
-									<th>Image File Path</th>
+									<th>File Path</th>
 									<th>File Size</th>
 								</tr>
 							</thead>
-							<tbody>
-							<?php foreach ( $batch_files as $file_path ) : ?>
-								<?php $file_size = file_exists( $file_path ) ? size_format( filesize( $file_path ) ) : 'Unknown'; ?>
-								<tr>
-									<th scope="row" class="check-column"><input type="checkbox" name="orphan_files_to_delete[]" value="<?php echo esc_attr( $file_path ); ?>"></th>
-									<td><?php echo esc_html( $file_path ); ?></td>
-									<td><?php echo esc_html( $file_size ); ?></td>
-								</tr>
+							<?php foreach ( $batch_groups as $group => $group_files ) : ?>
+								<?php
+								if ( empty( $group_files ) ) {
+									continue;
+								}
+								?>
+								<tbody>
+									<tr><th colspan="3" scope="colgroup" style="font-weight: bold;"><?php echo esc_html( $group_labels[ $group ] ); ?></th></tr>
+									<?php foreach ( $group_files as $file_path ) : ?>
+										<?php $file_size = file_exists( $file_path ) ? size_format( filesize( $file_path ) ) : 'Unknown'; ?>
+										<tr>
+											<th scope="row" class="check-column">
+												<?php if ( 'protected' === $group ) : ?>
+													<input type="checkbox" disabled aria-label="<?php echo esc_attr( 'Protected file: ' . basename( $file_path ) ); ?>">
+												<?php else : ?>
+													<input type="checkbox" name="orphan_files_to_delete[]" value="<?php echo esc_attr( $file_path ); ?>" class="<?php echo 'documents' === $group ? 'cleanup-images-document-file' : ''; ?>">
+												<?php endif; ?>
+											</th>
+											<td><?php echo esc_html( $file_path ); ?></td>
+											<td><?php echo esc_html( $file_size ); ?></td>
+										</tr>
+									<?php endforeach; ?>
+								</tbody>
 							<?php endforeach; ?>
-							</tbody>
 						</table>
-						<?php submit_button( 'Delete Selected Orphan Images', 'delete', 'submit-delete-orphans', true, array( 'class' => 'button button-danger' ) ); ?>
+						<?php submit_button( 'Delete Selected Orphan Files', 'delete', 'submit-delete-orphans', true, array( 'class' => 'button button-danger' ) ); ?>
 					</form>
 				<?php endif; ?>
 			<?php endif; ?>
@@ -260,7 +297,7 @@ class Cleanup_Images_Plugin {
 	private function scan_for_orphan_files() {
 		$upload_dir       = wp_upload_dir();
 		$upload_path      = trailingslashit( $upload_dir['basedir'] );
-		$files_in_uploads = $this->get_all_media_files_from_directory( $upload_path );
+		$files_in_uploads = $this->get_all_files_from_directory( $upload_path );
 
 		// Pre-load ALL media library files in a single query for O(1) lookups.
 		$media_library_files = $this->get_all_media_library_files();
@@ -329,9 +366,11 @@ class Cleanup_Images_Plugin {
 				}
 			}
 
-			// Add original image if exists (WordPress 5.3+ big image handling).
-			if ( ! empty( $meta['original_image'] ) ) {
-				$files[ $file_dir . $meta['original_image'] ] = true;
+			// Include originals and companions registered by client-side media processing.
+			foreach ( array( 'original_image', 'source_image', 'animated_video', 'animated_video_poster' ) as $file_key ) {
+				if ( ! empty( $meta[ $file_key ] ) ) {
+					$files[ $file_dir . $meta[ $file_key ] ] = true;
+				}
 			}
 		}
 
@@ -374,66 +413,31 @@ class Cleanup_Images_Plugin {
 	}
 
 	/**
-	 * Get all media files from a directory recursively.
+	 * Classify a file for scan grouping and deletion protection.
+	 *
+	 * @since 1.9.0
+	 * @param string $file_path File path.
+	 * @return string File group: protected, documents, or other.
+	 */
+	private function get_file_group( $file_path ) {
+		$file_name = strtolower( basename( wp_normalize_path( $file_path ) ) );
+		if ( in_array( $file_name, array( '.htaccess', 'index.php' ), true ) ) {
+			return 'protected';
+		}
+		if ( in_array( strtolower( pathinfo( $file_name, PATHINFO_EXTENSION ) ), array( 'xml', 'html' ), true ) ) {
+			return 'documents';
+		}
+		return 'other';
+	}
+
+	/**
+	 * Get all files from a directory recursively.
 	 *
 	 * @param string $dir Directory path to scan.
 	 * @return array Array of file paths.
 	 */
-	private function get_all_media_files_from_directory( $dir ) {
+	private function get_all_files_from_directory( $dir ) {
 		$files = array();
-		// Define supported media file extensions.
-		$media_extensions = array(
-			// Images.
-			'jpg',
-			'jpeg',
-			'png',
-			'gif',
-			'webp',
-			'bmp',
-			'tiff',
-			'tif',
-			'svg',
-			'ico',
-			// Documents.
-			'pdf',
-			'doc',
-			'docx',
-			'xls',
-			'xlsx',
-			'ppt',
-			'pptx',
-			'odt',
-			'ods',
-			'odp',
-			'txt',
-			'rtf',
-			'csv',
-			// Audio.
-			'mp3',
-			'wav',
-			'ogg',
-			'flac',
-			'aac',
-			'm4a',
-			'wma',
-			// Video.
-			'mp4',
-			'mov',
-			'avi',
-			'wmv',
-			'mkv',
-			'webm',
-			'flv',
-			'm4v',
-			'mpeg',
-			'mpg',
-			// Archives.
-			'zip',
-			'rar',
-			'7z',
-			'tar',
-			'gz',
-		);
 
 		try {
 			$iterator = new RecursiveIteratorIterator(
@@ -444,11 +448,7 @@ class Cleanup_Images_Plugin {
 
 			foreach ( $iterator as $file ) {
 				if ( $file->isFile() ) {
-					$file_extension = strtolower( pathinfo( $file->getRealPath(), PATHINFO_EXTENSION ) );
-					// Only include supported media files.
-					if ( in_array( $file_extension, $media_extensions, true ) ) {
-						$files[] = $file->getRealPath();
-					}
+					$files[] = $file->getRealPath();
 				}
 			}
 		} catch ( Exception $e ) {
@@ -470,10 +470,15 @@ class Cleanup_Images_Plugin {
 		if ( ! isset( $_POST['_wpnonce_delete_orphans'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['_wpnonce_delete_orphans'] ) ), 'cleanup_images_delete_orphans_action' ) ) {
 			wp_die( 'Invalid nonce' );
 		}
-		$deleted_count = 0;
-		$failed_count  = 0;
-		$upload_dir    = wp_upload_dir();
-		$base_dir      = trailingslashit( str_replace( '\\', '/', $upload_dir['basedir'] ) );
+		$deleted_count   = 0;
+		$failed_count    = 0;
+		$protected_count = 0;
+		$upload_dir      = wp_upload_dir();
+		$resolved_base   = realpath( $upload_dir['basedir'] );
+		if ( false === $resolved_base ) {
+			wp_die( 'Uploads directory could not be resolved. No files were deleted.' );
+		}
+		$base_dir = trailingslashit( wp_normalize_path( $resolved_base ) );
 		// Check if files are selected.
 		if ( isset( $_POST['orphan_files_to_delete'] ) && is_array( $_POST['orphan_files_to_delete'] ) ) {
 			// Set time limit for large operations (discouraged but necessary for large file operations).
@@ -483,12 +488,20 @@ class Cleanup_Images_Plugin {
 			$files_to_delete = array_map( 'sanitize_text_field', wp_unslash( $_POST['orphan_files_to_delete'] ) );
 			foreach ( $files_to_delete as $file_path ) {
 				// Sanitize and normalize the file path.
-				$file_path            = sanitize_text_field( $file_path );
+				$file_path          = sanitize_text_field( $file_path );
+				$resolved_file_path = realpath( $file_path );
+				if ( 'protected' === $this->get_file_group( $file_path )
+					|| ( false !== $resolved_file_path && 'protected' === $this->get_file_group( $resolved_file_path ) ) ) {
+					++$protected_count;
+					continue;
+				}
 				$normalized_file_path = str_replace( '\\', '/', $file_path );
-				$normalized_file_path = preg_replace( '#/+#', '/', $normalized_file_path ); // Remove double slashes.
+				if ( false !== $resolved_file_path ) {
+					$normalized_file_path = wp_normalize_path( $resolved_file_path );
+				}
 
 				// Check if file exists and is within uploads directory.
-				$file_exists    = file_exists( $file_path );
+				$file_exists    = is_file( $file_path );
 				$in_uploads_dir = 0 === strpos( $normalized_file_path, $base_dir );
 
 				if ( $file_exists && $in_uploads_dir ) {
@@ -514,13 +527,19 @@ class Cleanup_Images_Plugin {
 		// Build message.
 		$message = '';
 		if ( $deleted_count > 0 ) {
-			$message = sprintf( 1 === $deleted_count ? '%d orphan image deleted.' : '%d orphan images deleted.', $deleted_count );
+			$message = sprintf( 1 === $deleted_count ? '%d orphan file deleted.' : '%d orphan files deleted.', $deleted_count );
 		}
 		if ( $failed_count > 0 ) {
 			if ( ! empty( $message ) ) {
 				$message .= ' ';
 			}
-			$message .= sprintf( 1 === $failed_count ? '%d image could not be deleted.' : '%d images could not be deleted.', $failed_count );
+			$message .= sprintf( 1 === $failed_count ? '%d file could not be deleted.' : '%d files could not be deleted.', $failed_count );
+		}
+		if ( $protected_count > 0 ) {
+			if ( ! empty( $message ) ) {
+				$message .= ' ';
+			}
+			$message .= sprintf( 1 === $protected_count ? '%d protected file was not deleted.' : '%d protected files were not deleted.', $protected_count );
 		}
 		if ( empty( $message ) ) {
 			$message = 'No action taken.';

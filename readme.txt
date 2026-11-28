@@ -2,13 +2,13 @@
 Contributors: dimitriaus
 Tags: cleanup, orphan, images, media, files
 Requires at least: 5.0
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.8.4
+Stable tag: 1.9.0
 License: GPLv3 or later
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
-Orphan media files cleaner
+Orphan files cleaner with protected system files
 
 == Description ==
 
@@ -23,12 +23,9 @@ These orphan files may have been left behind from:
 
 = Features =
 
-* Scans uploads directory for orphan media files
-* Supports images: JPG, JPEG, PNG, GIF, WebP, BMP, TIFF, SVG, ICO
-* Supports documents: PDF, DOC, DOCX, XLS, XLSX, PPT, PPTX, ODT, ODS, ODP, TXT, RTF, CSV
-* Supports audio: MP3, WAV, OGG, FLAC, AAC, M4A, WMA
-* Supports video: MP4, MOV, AVI, WMV, MKV, WebM, FLV, M4V, MPEG, MPG
-* Supports archives: ZIP, RAR, 7Z, TAR, GZ
+* Scans all files in the uploads directory, including hidden files and files without an extension
+* Shows `.htaccess` and `index.php` as protected files that cannot be selected or deleted
+* Groups XML and HTML files separately and warns when selected that deletion may disable some plugins
 * Safe manual selection before deletion
 * Warns when orphan count exceeds server's max_input_vars limit (typically 1000)
 * Optimized O(1) performance with hash-based detection
@@ -51,7 +48,7 @@ Orphan files are physical media files in your uploads folder that exist on the s
 
 = Is it safe to delete orphan files? =
 
-Review the list before deletion. Some files may still be used by themes or plugins that reference them directly by URL. Always back up your uploads folder first.
+Review the list before deletion. Some files may still be used by themes or plugins that reference them directly by URL. XML and HTML files may be required by plugins; deleting them may disable those plugins. `.htaccess` and `index.php` are protected from deletion. Always back up your uploads folder first.
 
 = Can I recover deleted files? =
 
@@ -69,6 +66,18 @@ For image optimisation, the workaround is to disable server-side rewriting plugi
 
 
 == Changelog ==
+
+= 1.9.0 =
+* Added: Scan all files regardless of extension, including hidden and extensionless files.
+* Added: Protected .htaccess and index.php files are shown but cannot be selected or deleted.
+* Added: Separate XML and HTML group with a warning when those files are selected.
+* Updated: Selectable files are listed before protected files to keep deletion batches usable.
+
+= 1.8.5 =
+* Added: XML and HTML file support in the orphan scanner.
+* Fixed: Registered source images and animated-image video/poster companions are no longer reported as orphans.
+* Updated: Tested up to WordPress 7.2 after compatibility testing with WordPress 7.2 RC3.
+* Updated: Plugin header now declares PHP 7.4, matching the readme.
 
 = 1.8.4 =
 * Removed translation function calls; the interface is English only.
